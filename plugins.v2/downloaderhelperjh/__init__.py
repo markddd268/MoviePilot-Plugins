@@ -16,7 +16,7 @@ from app.log import logger
 from app.modules.qbittorrent.qbittorrent import Qbittorrent
 from app.modules.transmission.transmission import Transmission
 from app.plugins import _PluginBase
-from app.plugins.downloaderhelper.module import TaskContext, TaskResult, TorrentField, TorrentFieldMap, DownloaderTransferInfo, EventDeleteTorrentStrategy
+from app.plugins.downloaderhelperjh.module import TaskContext, TaskResult, TorrentField, TorrentFieldMap, DownloaderTransferInfo, EventDeleteTorrentStrategy
 from app.schemas import NotificationType, DownloaderConf, ServiceInfo
 from app.schemas.types import EventType
 from app.utils.string import StringUtils
@@ -28,21 +28,21 @@ from ruamel.yaml.comments import CommentedMap
 from transmission_rpc.torrent import Torrent, Status as TorrentStatus
 
 
-class DownloaderHelper(_PluginBase):
+class DownloaderHelperJh(_PluginBase):
     # 插件名称
-    plugin_name = "下载器助手"
+    plugin_name = "下载器助手-jh魔改版"
     # 插件描述
-    plugin_desc = "自动标签、自动做种、自动删种。"
+    plugin_desc = "自动标签、自动做种、自动删种；延迟删种支持忽略文件类型。"
     # 插件图标
-    plugin_icon = "https://raw.githubusercontent.com/hotlcc/MoviePilot-Plugins-Third/main/icons/DownloaderHelper.png"
+    plugin_icon = "https://raw.githubusercontent.com/markddd268/MoviePilot-Plugins/main/icons/DownloaderHelper.png"
     # 插件版本
-    plugin_version = "4.0.9"
+    plugin_version = "4.1.0"
     # 插件作者
     plugin_author = "hotlcc"
     # 作者主页
     author_url = "https://github.com/hotlcc"
     # 插件配置项ID前缀
-    plugin_config_prefix = "com.hotlcc.downloaderhelper."
+    plugin_config_prefix = "downloaderhelperjh_"
     # 加载顺序
     plugin_order = 66
     # 可使用的用户级别
@@ -50,7 +50,7 @@ class DownloaderHelper(_PluginBase):
 
     # 常量
     # 插件说明链接
-    __help_url = 'https://github.com/hotlcc/MoviePilot-Plugins-Third/tree/main/plugins.v2/downloaderhelper'
+    __help_url = 'https://github.com/markddd268/MoviePilot-Plugins/tree/main/plugins.v2/downloaderhelperjh'
     # 多级根域名，用于在打标时做特殊处理
     __multi_level_root_domain: List[str] = ['edu.cn', 'com.cn', 'net.cn', 'org.cn']
     # vuetifyjs mdi 图标 svg path 值
@@ -108,6 +108,7 @@ class DownloaderHelper(_PluginBase):
         ],
         'dashboard_speed_widget_target_downloaders': [__default_value_standing],
         'event_delete_torrent_strategy': EventDeleteTorrentStrategy.DELAYED.name,
+        'event_delete_ignore_file_types': '',
     }
     # 插件用户配置
     __config: Dict[str, Any] = {}
@@ -122,6 +123,8 @@ class DownloaderHelper(_PluginBase):
     __tracker_mappings: Dict[str, str] = {}
     # 排除种子标签
     __exclude_tags: Set[str] = set()
+    # 延迟删种忽略文件类型匹配模式
+    __event_delete_ignore_file_pats: List[str] = []
 
     def init_plugin(self, config: dict = None):
         """
@@ -143,6 +146,9 @@ class DownloaderHelper(_PluginBase):
         # 解析排除种子标签
         exclude_tags = self.__get_config_item(config_key='exclude_tags')
         self.__exclude_tags = set(self.__split_tags(tags=exclude_tags) or [])
+        # 解析延迟删种忽略文件类型
+        ignore_file_types = self.__get_config_item(config_key='event_delete_ignore_file_types')
+        self.__event_delete_ignore_file_pats = self.__parse_event_delete_ignore_file_types(value=ignore_file_types)
         logger.debug(f"插件配置加载完成：{config}")
 
         # 如果需要立即运行一次
@@ -422,6 +428,21 @@ class DownloaderHelper(_PluginBase):
                             'label': '事件删种策略',
                             'items': event_delete_torrent_strategy_options,
                             'hint': f'事件触发删种时以何种策略删种，缺省时为【延迟删种】。{event_delete_torrent_strategy_hint}'
+                        }
+                    }]
+                }, {
+                    'component': 'VCol',
+                    'props': {
+                        'cols': 12,
+                        'xxl': 4, 'xl': 4, 'lg': 4, 'md': 4, 'sm': 6, 'xs': 12
+                    },
+                    'content': [{
+                        'component': 'VTextField',
+                        'props': {
+                            'model': 'event_delete_ignore_file_types',
+                            'label': '延迟删种忽略文件类型',
+                            'placeholder': 'txt, nfo, jpg, png',
+                            'hint': '仅在【延迟删种】策略下生效。判断种子数据文件是否已全部删除时忽略这些文件类型，多个使用英文“,”分割，支持扩展名（如 txt、nfo）或通配符（如 *.jpg）；留空表示不忽略任何文件。'
                         }
                     }]
                 }]
@@ -1119,6 +1140,40 @@ class DownloaderHelper(_PluginBase):
         """
         return re.split(r"\s*,\s*", tags.strip()) if tags else []
 
+    @staticmethod
+    def __parse_event_delete_ignore_file_types(value: str = None) -> List[str]:
+        """
+        解析延迟删种忽略文件类型配置
+        :param value: 配置值，多个使用英文逗号分割，支持扩展名或通配符
+        :return: 通配符模式列表
+        """
+        if not value:
+            return []
+        patterns = []
+        for item in re.split(r"[,，;；\s]+", str(value)):
+            item = item.strip()
+            if not item:
+                continue
+            if '*' in item or '?' in item:
+                pattern = item.lower()
+            else:
+                ext = item.lstrip('.')
+                if not ext:
+                    continue
+                pattern = f'*.{ext.lower()}'
+            if pattern not in patterns:
+                patterns.append(pattern)
+        return patterns
+
+    def __get_event_delete_ignore_file_pats(self) -> List[str]:
+        """
+        获取事件删种时需要忽略的文件类型匹配模式
+        :return: 仅在【延迟删种】策略下返回已配置的模式
+        """
+        if EventDeleteTorrentStrategy.DELAYED.name == self.__get_config_item(config_key="event_delete_torrent_strategy"):
+            return self.__event_delete_ignore_file_pats
+        return []
+
     def __exists_exclude_tag(self, tags=None) -> bool:
         """
         判断多个标签中是否存在被排除的标签
@@ -1538,7 +1593,7 @@ class DownloaderHelper(_PluginBase):
         for pat in pats:
             if not pat:
                 continue
-            if fnmatch.fnmatch(name=name, pat=pat):
+            if fnmatch.fnmatch(name.lower(), pat.lower()):
                 return True
         return False
 
@@ -1554,8 +1609,10 @@ class DownloaderHelper(_PluginBase):
         if not os.path.exists(path):
             return False
 
-        ignore_file_pats = ignore_file_pats or ["*.!qB"] or []
-        ignore_dir_pats = ignore_dir_pats or [".unwanted"] or []
+        extra_file_pats = ignore_file_pats or []
+        extra_dir_pats = ignore_dir_pats or []
+        ignore_file_pats = ["*.!qB", *extra_file_pats]
+        ignore_dir_pats = [".unwanted", *extra_dir_pats]
         path_name = os.path.basename(path)
 
         if os.path.isfile(path):
@@ -1565,7 +1622,9 @@ class DownloaderHelper(_PluginBase):
                 return False
             with os.scandir(path) as entries:
                 for entry in entries:
-                    if cls.__check_path_exists_file(path=entry.path):
+                    if cls.__check_path_exists_file(path=entry.path,
+                                                     ignore_file_pats=extra_file_pats,
+                                                     ignore_dir_pats=extra_dir_pats):
                         return True
                 return False
         else:
@@ -1600,15 +1659,15 @@ class DownloaderHelper(_PluginBase):
                                                                                        source_file_info=download_file_deleted_event_data)
             if not match:
                 return False, None, None
-            # 如果匹配的种子数据路径下不存在文件，说明数据文件已经（全部）被删除了，那么就允许删种
-            if not self.__check_path_exists_file(path=torrent_data_path):
+            # 根据【事件删种策略】判断数据文件时是否忽略配置的文件类型
+            event_delete_torrent_strategy = self.__get_config_item(config_key="event_delete_torrent_strategy")
+            ignore_file_pats = self.__get_event_delete_ignore_file_pats()
+            # 如果匹配的种子数据路径下不存在文件，或仅剩被忽略类型的文件，说明数据文件已经（全部）被删除了，那么就允许删种
+            if not self.__check_path_exists_file(path=torrent_data_path, ignore_file_pats=ignore_file_pats):
                 return True, "源文件删除事件", True
             # 否则根据【事件删种策略】处理删种
-            else:
-                event_delete_torrent_strategy = self.__get_config_item(config_key="event_delete_torrent_strategy")
-                # 如果是【提前删种】就返回删种，但不删数据文件
-                if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
-                    return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
+            if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
+                return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
         # 下载任务删除事件触发
         elif download_deleted_event_data:
             torrent_info = download_deleted_event_data
@@ -1649,15 +1708,15 @@ class DownloaderHelper(_PluginBase):
                                                                                         source_file_info=download_file_deleted_event_data)
             if not match:
                 return False, None, None
-            # 如果匹配的种子数据路径下不存在文件，说明数据文件已经（全部）被删除了，那么就允许删种
-            if not self.__check_path_exists_file(path=torrent_data_path):
+            # 根据【事件删种策略】判断数据文件时是否忽略配置的文件类型
+            event_delete_torrent_strategy = self.__get_config_item(config_key="event_delete_torrent_strategy")
+            ignore_file_pats = self.__get_event_delete_ignore_file_pats()
+            # 如果匹配的种子数据路径下不存在文件，或仅剩被忽略类型的文件，说明数据文件已经（全部）被删除了，那么就允许删种
+            if not self.__check_path_exists_file(path=torrent_data_path, ignore_file_pats=ignore_file_pats):
                 return True, "源文件删除事件", True
             # 否则根据【事件删种策略】处理删种
-            else:
-                event_delete_torrent_strategy = self.__get_config_item(config_key="event_delete_torrent_strategy")
-                # 如果是【提前删种】就返回删种，但不删数据文件
-                if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
-                    return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
+            if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
+                return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
         # 下载任务删除事件触发
         elif download_deleted_event_data:
             torrent_info = download_deleted_event_data
