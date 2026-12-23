@@ -36,7 +36,7 @@ class DownloaderHelperJh(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/markddd268/MoviePilot-Plugins/main/icons/DownloaderHelper.png"
     # 插件版本
-    plugin_version = "4.1.4"
+    plugin_version = "4.1.5"
     # 插件作者
     plugin_author = "markddd268"
     # 作者主页
@@ -1939,6 +1939,16 @@ class DownloaderHelperJh(_PluginBase):
                     text += f'删种数：{delete}\n'
             else:
                 text += '执行失败\n'
+            delete_details = result.get_delete_details() or []
+            if delete_details:
+                text += '删种详情：\n'
+                max_detail_count = 10
+                for index, detail in enumerate(delete_details[:max_detail_count], start=1):
+                    delete_file = '是' if detail.get('delete_file') else '否'
+                    text += (f"{index}. {detail.get('name')}, hash={detail.get('hash')}, "
+                             f"大小={detail.get('size')}, 原因={detail.get('reason')}, 删除文件={delete_file}\n")
+                if len(delete_details) > max_detail_count:
+                    text += f'……另有 {len(delete_details) - max_detail_count} 个删种详情未显示\n'
             text += '\n————————————\n'
         return text
 
@@ -2151,7 +2161,7 @@ class DownloaderHelperJh(_PluginBase):
                     return context
             # 自动删种
             if enable_delete:
-                result.set_delete(self.__delete_batch_for_qbittorrent(downloader_name=downloader_name, qbittorrent=qbittorrent, torrents=torrents, context=context))
+                result.set_delete(self.__delete_batch_for_qbittorrent(downloader_name=downloader_name, qbittorrent=qbittorrent, torrents=torrents, context=context, result=result))
                 if self.__exit_event.is_set():
                     logger.warn(f'插件服务正在退出，任务终止[{downloader_name}]')
                     return context
@@ -2361,7 +2371,7 @@ class DownloaderHelperJh(_PluginBase):
         # 否则如果 availability 的值是 -1，认为是全选了文件
         return torrent.get("availability") == -1
 
-    def __delete_batch_for_qbittorrent(self, downloader_name: str, qbittorrent: Qbittorrent, torrents: List[TorrentDictionary], context: TaskContext) -> int:
+    def __delete_batch_for_qbittorrent(self, downloader_name: str, qbittorrent: Qbittorrent, torrents: List[TorrentDictionary], context: TaskContext, result: Optional[TaskResult] = None) -> int:
         """
         qb批量自动删种
         :return: 删种数
@@ -2376,7 +2386,7 @@ class DownloaderHelperJh(_PluginBase):
             if self.__exit_event.is_set():
                 logger.warn('插件服务正在退出，子任务终止')
                 return count
-            if (self.__delete_single_for_qbittorrent(downloader_name=downloader_name, qbittorrent=qbittorrent, torrent=torrent, context=context)):
+            if (self.__delete_single_for_qbittorrent(downloader_name=downloader_name, qbittorrent=qbittorrent, torrent=torrent, context=context, result=result)):
                 count += 1
                 torrents_delete.append(torrent)
         if torrents_delete:
@@ -2388,7 +2398,7 @@ class DownloaderHelperJh(_PluginBase):
             logger.info(f'下载器[{downloader_name}] - 批量自动删种结束，未删除种子')
         return count
 
-    def __delete_single_for_qbittorrent(self, downloader_name: str, qbittorrent: Qbittorrent, torrent: TorrentDictionary, context: TaskContext) -> bool:
+    def __delete_single_for_qbittorrent(self, downloader_name: str, qbittorrent: Qbittorrent, torrent: TorrentDictionary, context: TaskContext, result: Optional[TaskResult] = None) -> bool:
         """
         qb单个自动删种
         :return: 是否执行
@@ -2409,6 +2419,8 @@ class DownloaderHelperJh(_PluginBase):
         name = self.__extract_torrent_value_for_qbittorrent(torrent=torrent, field=TorrentField.NAME)
         total_size = self.__extract_torrent_value_for_qbittorrent(torrent=torrent, field=TorrentField.TOTAL_SIZE)
         logger.info(f"下载器[{downloader_name}] - 已删除种子: name = {name}, hash = {hash_str}, size = {total_size}, reason = {reason}, delete_files = {delete_file}")
+        if result:
+            result.add_delete_detail(name=name, hash_str=hash_str, size=total_size, reason=reason, delete_file=delete_file)
         return True
 
     def __run_for_transmission(self, service_info: ServiceInfo, context: TaskContext = None) -> TaskContext:
@@ -2487,7 +2499,7 @@ class DownloaderHelperJh(_PluginBase):
                     return context
             # 自动删种
             if enable_delete:
-                result.set_delete(self.__delete_batch_for_transmission(downloader_name=downloader_name, transmission=transmission, torrents=torrents, context=context))
+                result.set_delete(self.__delete_batch_for_transmission(downloader_name=downloader_name, transmission=transmission, torrents=torrents, context=context, result=result))
                 if self.__exit_event.is_set():
                     logger.warn(f'插件服务正在退出，任务终止[{downloader_name}]')
                     return context
@@ -2689,7 +2701,7 @@ class DownloaderHelperJh(_PluginBase):
         # 如果选定大小大于等于总大小，认为是全选了文件
         return torrent.get(TorrentField.SELECT_SIZE.tr) >= torrent.get(TorrentField.TOTAL_SIZE.tr)
 
-    def __delete_batch_for_transmission(self, downloader_name: str, transmission: Transmission, torrents: List[Torrent], context: TaskContext) -> int:
+    def __delete_batch_for_transmission(self, downloader_name: str, transmission: Transmission, torrents: List[Torrent], context: TaskContext, result: Optional[TaskResult] = None) -> int:
         """
         tr批量自动删种
         :return: 删种数
@@ -2704,7 +2716,7 @@ class DownloaderHelperJh(_PluginBase):
             if self.__exit_event.is_set():
                 logger.warn('插件服务正在退出，子任务终止')
                 return count
-            if (self.__delete_single_for_transmission(downloader_name=downloader_name, transmission=transmission, torrent=torrent, context=context)):
+            if (self.__delete_single_for_transmission(downloader_name=downloader_name, transmission=transmission, torrent=torrent, context=context, result=result)):
                 count += 1
                 torrents_delete.append(torrent)
         if torrents_delete:
@@ -2716,7 +2728,7 @@ class DownloaderHelperJh(_PluginBase):
             logger.info(f'下载器[{downloader_name}] - 批量自动删种结束，未删除种子')
         return count
 
-    def __delete_single_for_transmission(self, downloader_name: str, transmission: Transmission, torrent: Torrent, context: TaskContext) -> bool:
+    def __delete_single_for_transmission(self, downloader_name: str, transmission: Transmission, torrent: Torrent, context: TaskContext, result: Optional[TaskResult] = None) -> bool:
         """
         tr单个自动删种
         :return: 是否执行
@@ -2737,6 +2749,8 @@ class DownloaderHelperJh(_PluginBase):
         name = self.__extract_torrent_value_for_transmission(torrent=torrent, field=TorrentField.NAME)
         total_size = self.__extract_torrent_value_for_transmission(torrent=torrent, field=TorrentField.TOTAL_SIZE)
         logger.info(f"下载器[{downloader_name}] - 已删除种子: name = {name}, hash = {hash_str}, size = {total_size}, reason = {reason}, delete_files = {delete_file}")
+        if result:
+            result.add_delete_detail(name=name, hash_str=hash_str, size=total_size, reason=reason, delete_file=delete_file)
         return True
 
     @staticmethod

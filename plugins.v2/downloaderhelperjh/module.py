@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Set, List, Optional
+from typing import Any, Set, List, Optional
 
 from app.plugins.downloaderhelperjh.convertor import IConvertor, ByteSizeConvertor, PercentageConvertor, StateConvertor, SpeedConvertor, RatioConvertor, TimestampConvertor, LimitSpeedConvertor, LimitRatioConvertor, TimeIntervalConvertor, TagsConvertor
 
@@ -16,6 +16,7 @@ class TaskResult:
         self.__seeding: int = 0
         self.__tagging: int = 0
         self.__delete: int = 0
+        self.__delete_details: List[dict] = []
 
     def get_name(self) -> str:
         return self.__name
@@ -54,6 +55,25 @@ class TaskResult:
 
     def get_delete(self):
         return self.__delete
+
+    def add_delete_detail(self, name: str, hash_str: str, size: Any, reason: str, delete_file: Optional[bool]):
+        """
+        记录单条删种详情
+        """
+        self.__delete_details.append({
+            "name": name,
+            "hash": hash_str,
+            "size": size,
+            "reason": reason,
+            "delete_file": delete_file,
+        })
+        return self
+
+    def get_delete_details(self) -> List[dict]:
+        """
+        获取删种详情列表
+        """
+        return self.__delete_details
 
 
 class TaskContext:
