@@ -36,7 +36,7 @@ class DownloaderHelperJh(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/markddd268/MoviePilot-Plugins/main/icons/DownloaderHelper.png"
     # 插件版本
-    plugin_version = "4.1.1"
+    plugin_version = "4.1.2"
     # 插件作者
     plugin_author = "markddd268"
     # 作者主页
@@ -1668,6 +1668,7 @@ class DownloaderHelperJh(_PluginBase):
             # 否则根据【事件删种策略】处理删种
             if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
                 return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
+            logger.debug(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}")
         # 下载任务删除事件触发
         elif download_deleted_event_data:
             torrent_info = download_deleted_event_data
@@ -1717,6 +1718,7 @@ class DownloaderHelperJh(_PluginBase):
             # 否则根据【事件删种策略】处理删种
             if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
                 return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
+            logger.debug(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}")
         # 下载任务删除事件触发
         elif download_deleted_event_data:
             torrent_info = download_deleted_event_data
@@ -2244,7 +2246,10 @@ class DownloaderHelperJh(_PluginBase):
         if torrents_delete:
             for torrent in torrents_delete:
                 torrents.remove(torrent)
-        logger.info(f'下载器[{downloader_name}] - 批量自动删种结束')
+        if count:
+            logger.info(f'下载器[{downloader_name}] - 批量自动删种结束，共删除 {count} 个种子')
+        else:
+            logger.info(f'下载器[{downloader_name}] - 批量自动删种结束，未删除种子')
         return count
 
     def __delete_single_for_qbittorrent(self, downloader_name: str, qbittorrent: Qbittorrent, torrent: TorrentDictionary, context: TaskContext) -> bool:
@@ -2267,7 +2272,7 @@ class DownloaderHelperJh(_PluginBase):
         # 日志
         name = self.__extract_torrent_value_for_qbittorrent(torrent=torrent, field=TorrentField.NAME)
         total_size = self.__extract_torrent_value_for_qbittorrent(torrent=torrent, field=TorrentField.TOTAL_SIZE)
-        logger.info(f"下载器[{downloader_name}] - 单个自动删种完成: hash = {hash_str}, name = {name}, size = {total_size}, reason = {reason}")
+        logger.info(f"下载器[{downloader_name}] - 已删除种子: name = {name}, hash = {hash_str}, size = {total_size}, reason = {reason}, delete_files = {delete_file}")
         return True
 
     def __run_for_transmission(self, service_info: ServiceInfo, context: TaskContext = None) -> TaskContext:
@@ -2569,7 +2574,10 @@ class DownloaderHelperJh(_PluginBase):
         if torrents_delete:
             for torrent in torrents_delete:
                 torrents.remove(torrent)
-        logger.info(f'下载器[{downloader_name}] - 批量自动删种结束')
+        if count:
+            logger.info(f'下载器[{downloader_name}] - 批量自动删种结束，共删除 {count} 个种子')
+        else:
+            logger.info(f'下载器[{downloader_name}] - 批量自动删种结束，未删除种子')
         return count
 
     def __delete_single_for_transmission(self, downloader_name: str, transmission: Transmission, torrent: Torrent, context: TaskContext) -> bool:
@@ -2592,7 +2600,7 @@ class DownloaderHelperJh(_PluginBase):
         # 日志
         name = self.__extract_torrent_value_for_transmission(torrent=torrent, field=TorrentField.NAME)
         total_size = self.__extract_torrent_value_for_transmission(torrent=torrent, field=TorrentField.TOTAL_SIZE)
-        logger.info(f"下载器[{downloader_name}] - 单个自动删种完成: hash = {hash_str}, name = {name}, size = {total_size}, reason = {reason}")
+        logger.info(f"下载器[{downloader_name}] - 已删除种子: name = {name}, hash = {hash_str}, size = {total_size}, reason = {reason}, delete_files = {delete_file}")
         return True
 
     @staticmethod
@@ -3377,6 +3385,7 @@ class DownloaderHelperJh(_PluginBase):
         if not event or not event.event_data:
             logger.warn('事件信息无效，忽略事件')
             return
+        logger.info(f'源文件删除事件数据: src = {event.event_data.get("src")}, hash = {event.event_data.get("hash")}')
         if self.__exit_event.is_set():
             logger.warn('插件服务正在退出，忽略事件')
             return
@@ -3419,6 +3428,7 @@ class DownloaderHelperJh(_PluginBase):
         # 针对下载任务删除事件只需要处理删种
         # 删除的种子信息
         torrent_info = torrents[0]
+        logger.info(f'下载任务删除事件数据: hash = {torrent_info.get("hash")}, title = {torrent_info.get("title")}, size = {torrent_info.get("size")}')
         context = TaskContext().enable_seeding(False) \
             .enable_tagging(False) \
             .enable_delete(True) \
