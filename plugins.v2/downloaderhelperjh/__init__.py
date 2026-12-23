@@ -36,7 +36,7 @@ class DownloaderHelperJh(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/markddd268/MoviePilot-Plugins/main/icons/DownloaderHelper.png"
     # 插件版本
-    plugin_version = "4.1.3"
+    plugin_version = "4.1.4"
     # 插件作者
     plugin_author = "markddd268"
     # 作者主页
@@ -80,6 +80,10 @@ class DownloaderHelperJh(_PluginBase):
     __exit_event: ThreadEvent = ThreadEvent()
     # 任务锁
     __task_lock: RLock = RLock()
+    # 待处理的源文件删除事件、锁与批量任务调度状态
+    __pending_file_deleted_events: List[dict] = []
+    __pending_file_deleted_lock: RLock = RLock()
+    __pending_file_deleted_job: bool = False
     # 缓存
     __ttl_cache = TTLCache(maxsize=128, ttl=1800)
     # 系统下载器服务帮助类
@@ -1089,6 +1093,9 @@ class DownloaderHelperJh(_PluginBase):
         try:
             logger.info('尝试停止插件服务...')
             self.__exit_event.set()
+            with self.__pending_file_deleted_lock:
+                self.__pending_file_deleted_events.clear()
+                self.__pending_file_deleted_job = False
             self.__stop_scheduler()
             self.__clear_cache()
             logger.info('插件服务停止完成')
@@ -1692,32 +1699,36 @@ class DownloaderHelperJh(_PluginBase):
             return True, "丢失文件", False
 
         # 源文件删除事件数据
-        download_file_deleted_event_data = context.get_download_file_deleted_event_data()
+        download_file_deleted_event_data_list = context.get_download_file_deleted_event_data_list()
         # 下载任务删除事件数据
         download_deleted_event_data = context.get_download_deleted_event_data()
 
         # 源文件删除事件触发
-        if download_file_deleted_event_data:
-            # 根据伴随的源文件删除事件判断是否应该删种：如果当前种子和事件匹配并且种子中已经不存在数据文件时就需要删除
-            match, torrent_data_path = self.__check_torrent_match_file_for_qbittorrent(torrent=torrent,
-                                                                                       source_file_info=download_file_deleted_event_data)
-            if not match:
-                return False, None, None
+        if download_file_deleted_event_data_list:
             # 根据【事件删种策略】判断数据文件时是否忽略配置的文件类型
             event_delete_torrent_strategy = self.__get_config_item(config_key="event_delete_torrent_strategy")
             ignore_file_pats = self.__get_event_delete_ignore_file_pats()
-            # 如果匹配的种子数据路径下不存在文件，或仅剩被忽略类型的文件，说明数据文件已经（全部）被删除了，那么就允许删种
-            if not self.__check_path_exists_file(path=torrent_data_path, ignore_file_pats=ignore_file_pats):
-                return True, "源文件删除事件", True
-            # 否则根据【事件删种策略】处理删种
-            if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
-                return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
-            remaining_files = self.__collect_path_files(path=torrent_data_path,
-                                                        ignore_file_pats=ignore_file_pats,
-                                                        limit=5)
-            logger.info(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}, files(最多5个) = {remaining_files}")
+            checked_paths = set()
+            for download_file_deleted_event_data in download_file_deleted_event_data_list:
+                # 根据伴随的源文件删除事件判断是否应该删种：如果当前种子和事件匹配并且种子中已经不存在数据文件时就需要删除
+                match, torrent_data_path = self.__check_torrent_match_file_for_qbittorrent(torrent=torrent,
+                                                                                           source_file_info=download_file_deleted_event_data)
+                if not match or not torrent_data_path or torrent_data_path in checked_paths:
+                    continue
+                checked_paths.add(torrent_data_path)
+                # 如果匹配的种子数据路径下不存在文件，或仅剩被忽略类型的文件，说明数据文件已经（全部）被删除了，那么就允许删种
+                if not self.__check_path_exists_file(path=torrent_data_path, ignore_file_pats=ignore_file_pats):
+                    return True, "源文件删除事件", True
+                # 否则根据【事件删种策略】处理删种
+                if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
+                    return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
+                remaining_files = self.__collect_path_files(path=torrent_data_path,
+                                                            ignore_file_pats=ignore_file_pats,
+                                                            limit=5)
+                logger.info(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}, files(最多5个) = {remaining_files}")
+            return False, None, None
         # 下载任务删除事件触发
-        elif download_deleted_event_data:
+        if download_deleted_event_data:
             torrent_info = download_deleted_event_data
             match = self.__check_torrent_match_torrent_info(torrent_hash=torrent.get('hash'),
                                                             torrent_data_file_name=torrent.get('name'),
@@ -1745,32 +1756,36 @@ class DownloaderHelperJh(_PluginBase):
             return True, "丢失文件", False
 
         # 源文件删除事件数据
-        download_file_deleted_event_data = context.get_download_file_deleted_event_data()
+        download_file_deleted_event_data_list = context.get_download_file_deleted_event_data_list()
         # 下载任务删除事件数据
         download_deleted_event_data = context.get_download_deleted_event_data()
 
         # 源文件删除事件触发
-        if download_file_deleted_event_data:
-            # 根据伴随的源文件删除事件判断是否应该删种：如果当前种子和事件匹配并且种子中已经不存在数据文件时就需要删除
-            match, torrent_data_path = self.__check_torrent_match_file_for_transmission(torrent=torrent,
-                                                                                        source_file_info=download_file_deleted_event_data)
-            if not match:
-                return False, None, None
+        if download_file_deleted_event_data_list:
             # 根据【事件删种策略】判断数据文件时是否忽略配置的文件类型
             event_delete_torrent_strategy = self.__get_config_item(config_key="event_delete_torrent_strategy")
             ignore_file_pats = self.__get_event_delete_ignore_file_pats()
-            # 如果匹配的种子数据路径下不存在文件，或仅剩被忽略类型的文件，说明数据文件已经（全部）被删除了，那么就允许删种
-            if not self.__check_path_exists_file(path=torrent_data_path, ignore_file_pats=ignore_file_pats):
-                return True, "源文件删除事件", True
-            # 否则根据【事件删种策略】处理删种
-            if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
-                return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
-            remaining_files = self.__collect_path_files(path=torrent_data_path,
-                                                        ignore_file_pats=ignore_file_pats,
-                                                        limit=5)
-            logger.info(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}, files(最多5个) = {remaining_files}")
+            checked_paths = set()
+            for download_file_deleted_event_data in download_file_deleted_event_data_list:
+                # 根据伴随的源文件删除事件判断是否应该删种：如果当前种子和事件匹配并且种子中已经不存在数据文件时就需要删除
+                match, torrent_data_path = self.__check_torrent_match_file_for_transmission(torrent=torrent,
+                                                                                            source_file_info=download_file_deleted_event_data)
+                if not match or not torrent_data_path or torrent_data_path in checked_paths:
+                    continue
+                checked_paths.add(torrent_data_path)
+                # 如果匹配的种子数据路径下不存在文件，或仅剩被忽略类型的文件，说明数据文件已经（全部）被删除了，那么就允许删种
+                if not self.__check_path_exists_file(path=torrent_data_path, ignore_file_pats=ignore_file_pats):
+                    return True, "源文件删除事件", True
+                # 否则根据【事件删种策略】处理删种
+                if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
+                    return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
+                remaining_files = self.__collect_path_files(path=torrent_data_path,
+                                                            ignore_file_pats=ignore_file_pats,
+                                                            limit=5)
+                logger.info(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}, files(最多5个) = {remaining_files}")
+            return False, None, None
         # 下载任务删除事件触发
-        elif download_deleted_event_data:
+        if download_deleted_event_data:
             torrent_info = download_deleted_event_data
             match = self.__check_torrent_match_torrent_info(torrent_hash=torrent.hashString,
                                                             torrent_data_file_name=torrent.name,
@@ -1974,6 +1989,58 @@ class DownloaderHelperJh(_PluginBase):
                           trigger='date',
                           run_date=datetime.now(tz=pytz.timezone(settings.TZ)) + timedelta(seconds=3),
                           name='异步阻塞运行')
+
+    def __enqueue_file_deleted_event(self, event_data: dict) -> None:
+        """
+        收集源文件删除事件，并在没有待执行任务时安排一次延迟批量处理
+        :param event_data: 源文件删除事件数据
+        """
+        if not event_data:
+            return
+        with self.__pending_file_deleted_lock:
+            if event_data not in self.__pending_file_deleted_events:
+                self.__pending_file_deleted_events.append(event_data)
+            if self.__pending_file_deleted_job:
+                return
+            self.__pending_file_deleted_job = True
+        self.__start_scheduler()
+        scheduler: Optional[BackgroundScheduler] = self.__scheduler
+        if not scheduler:
+            with self.__pending_file_deleted_lock:
+                self.__pending_file_deleted_job = False
+            logger.error('源文件删除事件批量处理调度失败：调度器未启动')
+            return
+
+        def __do_task():
+            self.__run_pending_file_deleted_events()
+
+        try:
+            scheduler.add_job(func=__do_task,
+                              trigger='date',
+                              run_date=datetime.now(tz=pytz.timezone(settings.TZ)) + timedelta(seconds=3),
+                              name='源文件删除事件批量处理')
+        except Exception as e:
+            with self.__pending_file_deleted_lock:
+                self.__pending_file_deleted_job = False
+            logger.error(f'源文件删除事件批量处理调度异常: {str(e)}', exc_info=True)
+
+    def __run_pending_file_deleted_events(self) -> None:
+        """
+        批量处理已收集的源文件删除事件
+        """
+        with self.__pending_file_deleted_lock:
+            event_data_list = list(self.__pending_file_deleted_events)
+            self.__pending_file_deleted_events.clear()
+            self.__pending_file_deleted_job = False
+        if not event_data_list:
+            return
+        logger.info(f'开始处理 {len(event_data_list)} 个源文件删除事件')
+        context = TaskContext().enable_seeding(False) \
+            .enable_tagging(False) \
+            .enable_delete(True)
+        for event_data in event_data_list:
+            context.add_download_file_deleted_event_data(event_data)
+        self.__block_run(context=context)
 
     def __run_for_all(self, context: TaskContext = None) -> TaskContext:
         """
@@ -3447,26 +3514,18 @@ class DownloaderHelperJh(_PluginBase):
         """
         监听源文件删除事件
         """
-        logger.info('监听到源文件删除事件')
+        logger.debug('监听到源文件删除事件')
         if not self.get_state() or not self.__get_config_item(config_key='listen_source_file_event'):
-            logger.warn('插件状态无效或未开启监听，忽略事件')
+            logger.debug('插件状态无效或未开启监听，忽略事件')
             return
         if not event or not event.event_data:
             logger.warn('事件信息无效，忽略事件')
             return
-        logger.info(f'源文件删除事件数据: src = {event.event_data.get("src")}, hash = {event.event_data.get("hash")}')
+        logger.debug(f'源文件删除事件数据: src = {event.event_data.get("src")}, hash = {event.event_data.get("hash")}')
         if self.__exit_event.is_set():
-            logger.warn('插件服务正在退出，忽略事件')
+            logger.debug('插件服务正在退出，忽略事件')
             return
-        # 执行
-        logger.info('源文件删除事件监听任务执行开始...')
-        # 针对源文件监听事件只需要处理删种
-        context = TaskContext().enable_seeding(False) \
-            .enable_tagging(False) \
-            .enable_delete(True) \
-            .set_download_file_deleted_event_data(event.event_data)
-        self.__async_block_run(context=context)
-        logger.info('源文件删除事件监听任务执行结束')
+        self.__enqueue_file_deleted_event(event_data=event.event_data)
 
     @eventmanager.register(EventType.DownloadDeleted)
     def listen_download_deleted_event(self, event: Event = None):

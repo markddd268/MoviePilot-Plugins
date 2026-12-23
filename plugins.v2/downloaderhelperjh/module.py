@@ -79,6 +79,8 @@ class TaskContext:
 
         #  源文件删除事件数据
         self.__download_file_deleted_event_data = None
+        # 批量合并的源文件删除事件数据
+        self.__download_file_deleted_event_data_list: List[dict] = []
         #  下载任务删除事件数据
         self.__download_deleted_event_data = None
 
@@ -211,6 +213,26 @@ class TaskContext:
         获取源文件删除事件数据
         """
         return self.__download_file_deleted_event_data
+
+    def add_download_file_deleted_event_data(self, download_file_deleted_event_data: dict):
+        """
+        添加源文件删除事件数据
+        """
+        if not download_file_deleted_event_data:
+            return self
+        if download_file_deleted_event_data not in self.__download_file_deleted_event_data_list:
+            self.__download_file_deleted_event_data_list.append(download_file_deleted_event_data)
+        return self
+
+    def get_download_file_deleted_event_data_list(self) -> List[dict]:
+        """
+        获取全部源文件删除事件数据
+        """
+        event_data_list = list(self.__download_file_deleted_event_data_list)
+        legacy_event_data = self.__download_file_deleted_event_data
+        if legacy_event_data and legacy_event_data not in event_data_list:
+            event_data_list.insert(0, legacy_event_data)
+        return event_data_list
 
     def set_download_deleted_event_data(self, download_deleted_event_data: dict):
         """
