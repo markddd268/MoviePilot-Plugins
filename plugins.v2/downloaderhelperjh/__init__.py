@@ -36,7 +36,7 @@ class DownloaderHelperJh(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/markddd268/MoviePilot-Plugins/main/icons/DownloaderHelper.png"
     # 插件版本
-    plugin_version = "4.1.2"
+    plugin_version = "4.1.3"
     # 插件作者
     plugin_author = "markddd268"
     # 作者主页
@@ -1630,6 +1630,50 @@ class DownloaderHelperJh(_PluginBase):
         else:
             return False
 
+    @classmethod
+    def __collect_path_files(cls, path: str,
+                            ignore_file_pats: List[str] = None,
+                            ignore_dir_pats: List[str] = None,
+                            limit: int = 5) -> List[str]:
+        """
+        收集路径下未被忽略的文件，供延迟删种日志展示剩余文件
+        :param path: 待检查路径
+        :param ignore_file_pats: 额外忽略的文件通配符
+        :param ignore_dir_pats: 额外忽略的目录通配符
+        :param limit: 最多返回的文件数量
+        :return: 文件路径列表
+        """
+        if not path or limit <= 0 or not os.path.exists(path):
+            return []
+        extra_file_pats = ignore_file_pats or []
+        extra_dir_pats = ignore_dir_pats or []
+        ignore_file_pats = ["*.!qB", *extra_file_pats]
+        ignore_dir_pats = [".unwanted", *extra_dir_pats]
+        path_name = os.path.basename(path)
+        if os.path.isfile(path):
+            if cls.__fnmatch_any(name=path_name, pats=ignore_file_pats):
+                return []
+            return [path]
+        if not os.path.isdir(path):
+            return []
+        if cls.__fnmatch_any(name=path_name, pats=ignore_dir_pats):
+            return []
+        files: List[str] = []
+        try:
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    files.extend(cls.__collect_path_files(
+                        path=entry.path,
+                        ignore_file_pats=extra_file_pats,
+                        ignore_dir_pats=extra_dir_pats,
+                        limit=limit - len(files),
+                    ))
+                    if len(files) >= limit:
+                        break
+        except OSError as e:
+            logger.warn(f"收集路径文件异常: {str(e)}, path = {path}")
+        return files[:limit]
+
     def __check_need_delete_for_qbittorrent(self, torrent: TorrentDictionary, context: TaskContext) -> Tuple[bool, Optional[str], Optional[bool]]:
         """
         检查qb种子是否满足删除条件
@@ -1668,7 +1712,10 @@ class DownloaderHelperJh(_PluginBase):
             # 否则根据【事件删种策略】处理删种
             if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
                 return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
-            logger.debug(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}")
+            remaining_files = self.__collect_path_files(path=torrent_data_path,
+                                                        ignore_file_pats=ignore_file_pats,
+                                                        limit=5)
+            logger.info(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}, files(最多5个) = {remaining_files}")
         # 下载任务删除事件触发
         elif download_deleted_event_data:
             torrent_info = download_deleted_event_data
@@ -1718,7 +1765,10 @@ class DownloaderHelperJh(_PluginBase):
             # 否则根据【事件删种策略】处理删种
             if EventDeleteTorrentStrategy.EARLY.name == event_delete_torrent_strategy:
                 return True, f"源文件删除事件[{EventDeleteTorrentStrategy.EARLY.name_}]", False
-            logger.debug(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}")
+            remaining_files = self.__collect_path_files(path=torrent_data_path,
+                                                        ignore_file_pats=ignore_file_pats,
+                                                        limit=5)
+            logger.info(f"种子[{torrent.get('name')}]仍有未删除的数据文件，延迟删种暂不执行: path = {torrent_data_path}, files(最多5个) = {remaining_files}")
         # 下载任务删除事件触发
         elif download_deleted_event_data:
             torrent_info = download_deleted_event_data
@@ -1740,10 +1790,17 @@ class DownloaderHelperJh(_PluginBase):
         """
         if not torrent or not source_file_info:
             return False, None
+        fallback_data_path = torrent.get('content_path')
+        if not fallback_data_path:
+            save_path = torrent.get('save_path')
+            name = torrent.get('name')
+            if save_path and name:
+                fallback_data_path = os.path.join(save_path, name)
         return self.__check_torrent_match_file(torrent_hash=torrent.get('hash'),
                                                torrent_data_file_name=torrent.get('name'),
-                                               source_hash=None,
-                                               source_file_path=source_file_info.get('src'))
+                                               source_hash=source_file_info.get('hash'),
+                                               source_file_path=source_file_info.get('src'),
+                                               fallback_data_path=fallback_data_path)
 
     def __check_torrent_match_file_for_transmission(self, torrent: Torrent,
                                                     source_file_info: dict) -> Tuple[bool, Optional[str]]:
@@ -1755,43 +1812,55 @@ class DownloaderHelperJh(_PluginBase):
         """
         if not torrent or not source_file_info:
             return False, None
+        fallback_data_path = None
+        download_dir = torrent.get('downloadDir')
+        name = torrent.get('name')
+        if download_dir and name:
+            fallback_data_path = os.path.join(download_dir, name)
         return self.__check_torrent_match_file(torrent_hash=torrent.hashString,
-                                               torrent_data_file_name=torrent.get('name'),
-                                               source_hash=None,
-                                               source_file_path=source_file_info.get('src'))
+                                               torrent_data_file_name=name,
+                                               source_hash=source_file_info.get('hash'),
+                                               source_file_path=source_file_info.get('src'),
+                                               fallback_data_path=fallback_data_path)
 
     def __check_torrent_match_file(self, torrent_hash: str,
                                    torrent_data_file_name: str,
                                    source_hash: Optional[str],
-                                   source_file_path: str) -> Tuple[bool, Optional[str]]:
+                                   source_file_path: Optional[str],
+                                   fallback_data_path: Optional[str] = None) -> Tuple[bool, Optional[str]]:
         """
         检查种子和源文件是否匹配
         :param torrent_hash: 种子hash
         :param torrent_data_file_name: 种子数据文件名
         :param source_hash: 源文件对应的种子hash
         :param source_file_path: 源文件路径
+        :param fallback_data_path: 路径匹配失败时，事件hash命中种子后使用的下载器数据路径
         :return: 是否匹配, 匹配的种子数据文件（在MoviePilot中的）路径
         """
-        if not torrent_hash or not torrent_data_file_name or not source_file_path:
-            return False, None
-        # 当前传入源hash时，先根据hash判断是否匹配
-        if source_hash and torrent_hash != hash:
+        if not torrent_hash or not torrent_data_file_name:
             return False, None
 
-        # 从源文件路径中分离文件夹路径和文件名称
-        source_file_dir, source_file_name = os.path.split(source_file_path)
-        # 情况一：如果源文件名称和种子数据文件（夹）名称一致，则认为匹配，适用于单文件种子和原盘资源的情况
-        if source_file_name == torrent_data_file_name:
-            return True, source_file_path
-        # 情况二：如果原文件父目录名称和种子数据文件（夹）名称一致，则认为匹配，适用于多文件剧集种子的情况
-        _, source_file_dir_name = os.path.split(source_file_dir)
-        if source_file_dir_name == torrent_data_file_name:
-            return True, source_file_dir
-        # 情况三：如果种子数据文件（夹）名称是源文件路径的一部分，则认为匹配
-        torrent_data_file_name_wrap = os.path.sep + torrent_data_file_name + os.path.sep
-        index = source_file_path.find(torrent_data_file_name_wrap)
-        if index >= 0:
-            return True, source_file_path[0:index] + os.path.sep + torrent_data_file_name
+        # 先按源文件路径匹配，保证同名辅种也能被识别
+        if source_file_path:
+            # 从源文件路径中分离文件夹路径和文件名称
+            source_file_dir, source_file_name = os.path.split(source_file_path)
+            # 情况一：如果源文件名称和种子数据文件（夹）名称一致，则认为匹配，适用于单文件种子和原盘资源的情况
+            if source_file_name == torrent_data_file_name:
+                return True, source_file_path
+            # 情况二：如果原文件父目录名称和种子数据文件（夹）名称一致，则认为匹配，适用于多文件剧集种子的情况
+            _, source_file_dir_name = os.path.split(source_file_dir)
+            if source_file_dir_name == torrent_data_file_name:
+                return True, source_file_dir
+            # 情况三：如果种子数据文件（夹）名称是源文件路径的一部分，则认为匹配
+            torrent_data_file_name_wrap = os.path.sep + torrent_data_file_name + os.path.sep
+            index = source_file_path.find(torrent_data_file_name_wrap)
+            if index >= 0:
+                return True, source_file_path[0:index] + os.path.sep + torrent_data_file_name
+
+        # 路径匹配失败时，事件hash命中当前种子则使用下载器给出的数据路径兜底
+        if source_hash and torrent_hash == source_hash and fallback_data_path:
+            logger.debug(f"种子[{torrent_data_file_name}]路径匹配失败，按事件hash匹配并使用下载器数据路径: {fallback_data_path}")
+            return True, fallback_data_path
 
         return False, None
 
@@ -3395,8 +3464,7 @@ class DownloaderHelperJh(_PluginBase):
         context = TaskContext().enable_seeding(False) \
             .enable_tagging(False) \
             .enable_delete(True) \
-            .set_download_file_deleted_event_data(event.event_data) \
-            .set_use_torrents_cache(True)
+            .set_download_file_deleted_event_data(event.event_data)
         self.__async_block_run(context=context)
         logger.info('源文件删除事件监听任务执行结束')
 
